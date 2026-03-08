@@ -230,16 +230,21 @@ export function testVoice(voice: SpeechSynthesisVoice | null, rate: number, pitc
 export function loadVoices(): Promise<SpeechSynthesisVoice[]> {
   return new Promise((resolve) => {
     let tries = 0;
+    const toFrenchVoices = (voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice[] =>
+      voices.filter((voice) => {
+        const lang = (voice.lang || '').toLowerCase();
+        const name = (voice.name || '').toLowerCase();
+        return lang.startsWith('fr') || name.includes('french') || name.includes('francais') || name.includes('français');
+      });
 
     const finish = (): void => {
-      const voices = speechSynthesis.getVoices();
-      resolve(voices);
+      resolve(toFrenchVoices(speechSynthesis.getVoices()));
     };
 
     const attempt = (): void => {
       const voices = speechSynthesis.getVoices();
       if (voices.length > 0) {
-        resolve(voices);
+        resolve(toFrenchVoices(voices));
         return;
       }
 
@@ -256,7 +261,7 @@ export function loadVoices(): Promise<SpeechSynthesisVoice[]> {
       const voices = speechSynthesis.getVoices();
       if (voices.length > 0) {
         speechSynthesis.removeEventListener('voiceschanged', onVoicesChanged);
-        resolve(voices);
+        resolve(toFrenchVoices(voices));
       }
     };
 

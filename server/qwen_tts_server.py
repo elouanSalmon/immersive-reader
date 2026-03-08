@@ -30,13 +30,7 @@ KOKORO_DIR = Path(os.getenv("KOKORO_DIR", str(PROJECT_ROOT / "local-tts" / "koko
 KOKORO_MODEL = Path(os.getenv("KOKORO_MODEL", str(KOKORO_DIR / "kokoro-v1.0.onnx")))
 KOKORO_VOICES = Path(os.getenv("KOKORO_VOICES", str(KOKORO_DIR / "voices-v1.0.bin")))
 
-QWEN_SPEAKERS = ["serena", "vivian", "uncle_fu", "ryan", "aiden", "ono_anna", "sohee", "eric", "dylan"]
 KOKORO_FALLBACK_VOICES = [
-    "af_heart",
-    "af_bella",
-    "am_adam",
-    "bf_emma",
-    "bm_george",
     "ff_siwis",
     "fm_dario",
 ]
@@ -72,6 +66,9 @@ def list_piper_voices() -> List[Dict[str, str]]:
         if not config.exists():
             continue
         vid = model.stem
+        lowered = vid.lower()
+        if not (lowered.startswith("fr_") or lowered.startswith("fr-")):
+            continue
         voices.append(
             {
                 "id": f"piper:{vid}",
@@ -85,15 +82,8 @@ def list_piper_voices() -> List[Dict[str, str]]:
 
 
 def list_qwen_voices() -> List[Dict[str, str]]:
-    return [
-        {
-            "id": f"qwen:{speaker}",
-            "voiceId": speaker,
-            "engine": "qwen",
-            "label": f"Qwen · {speaker}",
-        }
-        for speaker in QWEN_SPEAKERS
-    ]
+    # Qwen3-TTS speaker presets are not FR-only. Keep them hidden from the FR-only selector.
+    return []
 
 
 def list_kokoro_voices() -> List[Dict[str, str]]:
@@ -113,6 +103,8 @@ def list_kokoro_voices() -> List[Dict[str, str]]:
     if not names:
         names = KOKORO_FALLBACK_VOICES
 
+    french_names = [name for name in names if name.startswith("ff_") or name.startswith("fm_")]
+
     return [
         {
             "id": f"kokoro:{name}",
@@ -120,7 +112,7 @@ def list_kokoro_voices() -> List[Dict[str, str]]:
             "engine": "kokoro",
             "label": f"Kokoro · {name}",
         }
-        for name in names
+        for name in french_names
     ]
 
 
@@ -130,7 +122,7 @@ class QwenTtsRuntime:
         self.device = _pick_device()
         self.model_ref = str(LOCAL_MODEL_DIR) if LOCAL_MODEL_DIR.exists() else MODEL_ID
         self.load_error: str | None = None
-        self.voices: List[str] = QWEN_SPEAKERS.copy()
+        self.voices: List[str] = []
         self._load_lock = threading.Lock()
 
     def ensure_loaded(self) -> None:
@@ -168,7 +160,7 @@ class QwenTtsRuntime:
         with self._load_lock:
             self.model = None
             self.load_error = None
-            self.voices = QWEN_SPEAKERS.copy()
+            self.voices = []
 
     def health(self) -> Dict[str, Any]:
         return {
@@ -308,6 +300,10 @@ def normalize_engine_and_voice(payload: Dict[str, Any]) -> Tuple[str, str]:
         return "piper", voice_id
     if voice_id in kokoro_ids:
         return "kokoro", voice_id
+    if piper_ids:
+        return "piper", sorted(piper_ids)[0]
+    if kokoro_ids:
+        return "kokoro", sorted(kokoro_ids)[0]
     return "qwen", voice_id
 
 

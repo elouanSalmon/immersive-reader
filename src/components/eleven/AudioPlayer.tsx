@@ -1,8 +1,11 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ElevenWaveform } from './Waveform';
 
 type VoiceOption = {
   id: string;
   label: string;
+  color?: string;
+  waveformData?: number[];
 };
 
 type ElevenAudioPlayerProps = {
@@ -60,6 +63,25 @@ export function ElevenAudioPlayer(props: ElevenAudioPlayerProps): JSX.Element {
     onVoiceChange,
   } = props;
 
+  const [isVoiceOpen, setIsVoiceOpen] = useState(false);
+  const voiceMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const selectedVoice = useMemo(
+    () => voiceOptions.find((voice) => voice.id === selectedVoiceId) ?? voiceOptions[0],
+    [voiceOptions, selectedVoiceId],
+  );
+
+  useEffect(() => {
+    const onWindowClick = (event: MouseEvent): void => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (!voiceMenuRef.current?.contains(target)) setIsVoiceOpen(false);
+    };
+
+    window.addEventListener('click', onWindowClick);
+    return () => window.removeEventListener('click', onWindowClick);
+  }, []);
+
   return (
     <>
       <div className="elv-scrub-bar">
@@ -102,20 +124,49 @@ export function ElevenAudioPlayer(props: ElevenAudioPlayerProps): JSX.Element {
             </button>
             <span className="speed-tag">{speedLabel}</span>
           </div>
-          <div className="elv-wave-holder">
-            <ElevenWaveform data={waveformData} height={34} />
-          </div>
         </div>
 
-        <div className="voice-chip">
+        <div className="voice-chip" ref={voiceMenuRef}>
           <span>{speakerPrefix}</span>
-          <select value={selectedVoiceId} onChange={(event) => onVoiceChange(event.target.value)}>
-            {voiceOptions.map((voice) => (
-              <option key={voice.id} value={voice.id}>
-                {voice.label}
-              </option>
-            ))}
-          </select>
+          <button
+            type="button"
+            className="voice-chip-trigger"
+            onClick={(event) => {
+              event.stopPropagation();
+              setIsVoiceOpen((open) => !open);
+            }}
+          >
+            <span className="voice-dot" style={{ background: selectedVoice?.color ?? 'var(--active-word)' }} />
+            <span className="voice-chip-label">{selectedVoice?.label ?? 'Select voice'}</span>
+            <span className="voice-caret">▾</span>
+          </button>
+
+          {isVoiceOpen && (
+            <div className="voice-dropdown" onClick={(event) => event.stopPropagation()}>
+              {voiceOptions.map((voice) => (
+                <button
+                  key={voice.id}
+                  type="button"
+                  className={`voice-option ${voice.id === selectedVoiceId ? 'active' : ''}`}
+                  onClick={() => {
+                    onVoiceChange(voice.id);
+                    setIsVoiceOpen(false);
+                  }}
+                >
+                  <span className="voice-dot" style={{ background: voice.color ?? 'var(--active-word)' }} />
+                  <span className="voice-option-label">{voice.label}</span>
+                  <ElevenWaveform
+                    className="voice-option-wave"
+                    height={18}
+                    barWidth={2}
+                    barGap={2}
+                    data={voice.id === selectedVoiceId ? waveformData : voice.waveformData ?? waveformData}
+                    barColor="var(--text)"
+                  />
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </>

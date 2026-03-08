@@ -25,8 +25,28 @@ const THEME_OPTIONS: Array<{ label: string; value: ThemeMode }> = [
 
 const ENGINE_OPTIONS: Array<{ label: string; value: VoiceEngine }> = [
   { label: 'Browser', value: 'browser' },
-  { label: 'Local AI (Qwen + Piper)', value: 'local' },
+  { label: 'Local AI (Qwen + Piper + Kokoro)', value: 'local' },
 ];
+
+const VOICE_COLOR_PALETTE = ['#5bc0de', '#f7b267', '#8bd3dd', '#f08080', '#b8e986', '#c3aed6', '#70c1b3', '#ffd166'];
+
+function hashString(input: string): number {
+  let hash = 0;
+  for (let i = 0; i < input.length; i += 1) hash = (hash << 5) - hash + input.charCodeAt(i);
+  return Math.abs(hash);
+}
+
+function colorForVoice(voiceId: string): string {
+  return VOICE_COLOR_PALETTE[hashString(voiceId) % VOICE_COLOR_PALETTE.length];
+}
+
+function previewWaveForVoice(voiceId: string): number[] {
+  const seed = hashString(voiceId) % 97;
+  return new Array(20).fill(0).map((_, i) => {
+    const t = (i + 1) * (0.23 + (seed % 7) * 0.04);
+    return Math.min(0.95, Math.max(0.12, 0.28 + Math.abs(Math.sin(t + seed * 0.01)) * 0.64));
+  });
+}
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -151,9 +171,19 @@ export default function App(): JSX.Element {
 
   const playerVoiceOptions = useMemo(() => {
     if (prefs.voiceEngine === 'local') {
-      return localVoices.map((voice) => ({ id: voice.id, label: voice.label }));
+      return localVoices.map((voice) => ({
+        id: voice.id,
+        label: voice.label,
+        color: colorForVoice(voice.id),
+        waveformData: previewWaveForVoice(voice.id),
+      }));
     }
-    return voices.map((voice) => ({ id: voice.voiceURI, label: voice.name }));
+    return voices.map((voice) => ({
+      id: voice.voiceURI,
+      label: voice.name,
+      color: colorForVoice(voice.voiceURI),
+      waveformData: previewWaveForVoice(voice.voiceURI),
+    }));
   }, [prefs.voiceEngine, localVoices, voices]);
 
   const playerSelectedVoiceId = prefs.voiceEngine === 'local' ? resolvedLocalVoiceId : selectedVoice?.voiceURI ?? '';
@@ -668,48 +698,52 @@ export default function App(): JSX.Element {
           </div>
         </aside>
 
-        <main className="reading-pane" style={{ fontFamily: prefs.fontFamily, fontSize: `${1.12 * prefs.fontScale}rem` }}>
-          {!book && (
-            <div className="empty-card">
-              <p>Importe un livre pour commencer.</p>
-              <button onClick={openFilePicker}>Importer un livre</button>
-              {libraryBooks.length > 0 && (
-                <div className="empty-library-grid">
-                  {libraryBooks.slice(0, 8).map((storedBook) => (
-                    <button key={storedBook.id} className="empty-library-item" onClick={() => openStoredBook(storedBook)}>
-                      {storedBook.coverUrl ? (
-                        <img className="empty-library-cover" src={storedBook.coverUrl} alt={`Couverture ${storedBook.title}`} />
-                      ) : (
-                        <div className="empty-library-cover placeholder" />
-                      )}
-                      <span>{storedBook.title}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+        <main className="reading-pane-shell">
+          <div className="reading-pane" style={{ fontFamily: prefs.fontFamily, fontSize: `${1.12 * prefs.fontScale}rem` }}>
+            {!book && (
+              <div className="empty-card">
+                <p>Importe un livre pour commencer.</p>
+                <button onClick={openFilePicker}>Importer un livre</button>
+                {libraryBooks.length > 0 && (
+                  <div className="empty-library-grid">
+                    {libraryBooks.slice(0, 8).map((storedBook) => (
+                      <button key={storedBook.id} className="empty-library-item" onClick={() => openStoredBook(storedBook)}>
+                        {storedBook.coverUrl ? (
+                          <img className="empty-library-cover" src={storedBook.coverUrl} alt={`Couverture ${storedBook.title}`} />
+                        ) : (
+                          <div className="empty-library-cover placeholder" />
+                        )}
+                        <span>{storedBook.title}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
-          {book && (
-            <div className="text-column">
-              {chapterSentences.map((sentence) => {
-                const isActiveSentence = currentChar >= sentence.start && currentChar < sentence.end;
-                return (
-                  <p
-                    key={sentence.id}
-                    ref={(node) => {
-                      if (node) sentenceRefs.current.set(sentence.id, node);
-                      else sentenceRefs.current.delete(sentence.id);
-                    }}
-                    className={`sentence-line ${isActiveSentence ? 'active' : ''}`}
-                    onClick={() => seekTo(sentence.start, true)}
-                  >
-                    {renderSentence(sentence.start, sentence.end)}
-                  </p>
-                );
-              })}
-            </div>
-          )}
+            {book && (
+              <div className="text-column">
+                {chapterSentences.map((sentence) => {
+                  const isActiveSentence = currentChar >= sentence.start && currentChar < sentence.end;
+                  return (
+                    <p
+                      key={sentence.id}
+                      ref={(node) => {
+                        if (node) sentenceRefs.current.set(sentence.id, node);
+                        else sentenceRefs.current.delete(sentence.id);
+                      }}
+                      className={`sentence-line ${isActiveSentence ? 'active' : ''}`}
+                      onClick={() => seekTo(sentence.start, true)}
+                    >
+                      {renderSentence(sentence.start, sentence.end)}
+                    </p>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+          {book && <div className="reading-fade reading-fade-top" aria-hidden="true" />}
+          {book && <div className="reading-fade reading-fade-bottom" aria-hidden="true" />}
         </main>
       </div>
 

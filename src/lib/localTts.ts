@@ -1,7 +1,7 @@
 export type LocalVoice = {
   id: string;
   label: string;
-  engine?: 'qwen' | 'piper';
+  engine?: 'qwen' | 'piper' | 'kokoro';
   voiceId?: string;
 };
 
@@ -19,7 +19,7 @@ export async function synthesizeLocalAudio(
   text: string,
   voiceId: string,
   rate: number,
-  engine?: 'qwen' | 'piper',
+  engine?: 'qwen' | 'piper' | 'kokoro',
 ): Promise<Blob> {
   const response = await fetch('/api/local-tts/synthesize', {
     method: 'POST',
