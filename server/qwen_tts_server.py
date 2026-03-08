@@ -25,8 +25,21 @@ PROJECT_ROOT = Path.cwd()
 MODELS_DIR = Path(os.getenv("PIPER_MODELS_DIR", str(PROJECT_ROOT / "local-tts" / "models")))
 PYTHON_BIN = Path(os.getenv("LOCAL_TTS_PYTHON", str(PROJECT_ROOT / "local-tts" / "venv" / "bin" / "python3")))
 PIPER_SYNTH_SCRIPT = Path(os.getenv("LOCAL_TTS_PIPER_SCRIPT", str(PROJECT_ROOT / "server" / "piper_synth.py")))
+KOKORO_SYNTH_SCRIPT = Path(os.getenv("LOCAL_TTS_KOKORO_SCRIPT", str(PROJECT_ROOT / "server" / "kokoro_synth.py")))
+KOKORO_DIR = Path(os.getenv("KOKORO_DIR", str(PROJECT_ROOT / "local-tts" / "kokoro")))
+KOKORO_MODEL = Path(os.getenv("KOKORO_MODEL", str(KOKORO_DIR / "kokoro-v1.0.onnx")))
+KOKORO_VOICES = Path(os.getenv("KOKORO_VOICES", str(KOKORO_DIR / "voices-v1.0.bin")))
 
 QWEN_SPEAKERS = ["serena", "vivian", "uncle_fu", "ryan", "aiden", "ono_anna", "sohee", "eric", "dylan"]
+KOKORO_FALLBACK_VOICES = [
+    "af_heart",
+    "af_bella",
+    "am_adam",
+    "bf_emma",
+    "bm_george",
+    "ff_siwis",
+    "fm_dario",
+]
 
 
 def _pick_device() -> str:
@@ -51,7 +64,6 @@ def _safe_rate(rate: float) -> float:
 def list_piper_voices() -> List[Dict[str, str]]:
     if not MODELS_DIR.exists():
         return []
-
     voices: List[Dict[str, str]] = []
     for model in MODELS_DIR.glob("*.onnx"):
         if model.stat().st_size < 1024 * 1024:
@@ -60,13 +72,14 @@ def list_piper_voices() -> List[Dict[str, str]]:
         if not config.exists():
             continue
         vid = model.stem
-        voices.append({
-            "id": f"piper:{vid}",
-            "voiceId": vid,
-            "engine": "piper",
-            "label": f"Piper · {vid}",
-        })
-
+        voices.append(
+            {
+                "id": f"piper:{vid}",
+                "voiceId": vid,
+                "engine": "piper",
+                "label": f"Piper · {vid}",
+            }
+        )
     voices.sort(key=lambda item: item["voiceId"])
     return voices
 
@@ -80,6 +93,34 @@ def list_qwen_voices() -> List[Dict[str, str]]:
             "label": f"Qwen · {speaker}",
         }
         for speaker in QWEN_SPEAKERS
+    ]
+
+
+def list_kokoro_voices() -> List[Dict[str, str]]:
+    if not KOKORO_MODEL.exists() or not KOKORO_VOICES.exists():
+        return []
+
+    names: List[str] = []
+    try:
+        arr = np.load(KOKORO_VOICES, allow_pickle=True)
+        if hasattr(arr, "keys"):
+            names = sorted([str(k) for k in arr.keys()])
+        elif isinstance(arr, dict):
+            names = sorted([str(k) for k in arr.keys()])
+    except Exception:
+        names = KOKORO_FALLBACK_VOICES
+
+    if not names:
+        names = KOKORO_FALLBACK_VOICES
+
+    return [
+        {
+            "id": f"kokoro:{name}",
+            "voiceId": name,
+            "engine": "kokoro",
+            "label": f"Kokoro · {name}",
+        }
+        for name in names
     ]
 
 
@@ -143,8 +184,13 @@ class QwenTtsRuntime:
                     "modelsDir": str(MODELS_DIR),
                     "voices": list_piper_voices(),
                 },
+                "kokoro": {
+                    "model": str(KOKORO_MODEL),
+                    "voicesFile": str(KOKORO_VOICES),
+                    "voices": list_kokoro_voices(),
+                },
             },
-            "voices": list_piper_voices() + list_qwen_voices(),
+            "voices": list_piper_voices() + list_kokoro_voices() + list_qwen_voices(),
         }
 
     def synthesize_qwen(self, text: str, voice_id: str, rate: float) -> bytes:
@@ -160,17 +206,12 @@ class QwenTtsRuntime:
                 speaker = by_lower.get(speaker.lower(), self.voices[0])
 
             try:
-                wavs, sr = self.model.generate_custom_voice(
-                    text=text,
-                    language="French",
-                    speaker=speaker,
-                )
+                wavs, sr = self.model.generate_custom_voice(text=text, language="French", speaker=speaker)
                 break
             except Exception as exc:  # pragma: no cover
                 last_error = exc
                 message = str(exc).lower()
-                is_meta_error = ("device meta" in message) or ("meta tensor" in message)
-                if not is_meta_error:
+                if "device meta" not in message and "meta tensor" not in message:
                     raise
                 self._reset_model()
         else:
@@ -190,10 +231,8 @@ class QwenTtsRuntime:
         config = MODELS_DIR / f"{voice_id}.onnx.json"
         if not model.exists() or not config.exists():
             raise RuntimeError(f"Piper voice not found: {voice_id}")
-        if not PYTHON_BIN.exists():
-            raise RuntimeError(f"Python runtime not found: {PYTHON_BIN}")
-        if not PIPER_SYNTH_SCRIPT.exists():
-            raise RuntimeError(f"Piper synth script not found: {PIPER_SYNTH_SCRIPT}")
+        if not PYTHON_BIN.exists() or not PIPER_SYNTH_SCRIPT.exists():
+            raise RuntimeError("Piper runtime not available")
 
         with tempfile.TemporaryDirectory(prefix="immersive-piper-") as tmp:
             output = Path(tmp) / "speech.wav"
@@ -217,6 +256,37 @@ class QwenTtsRuntime:
                 raise RuntimeError(result.stderr.strip() or "Piper synthesis failed")
             return output.read_bytes()
 
+    def synthesize_kokoro(self, text: str, voice_id: str, rate: float) -> bytes:
+        if not KOKORO_MODEL.exists() or not KOKORO_VOICES.exists():
+            raise RuntimeError("Kokoro ONNX model not installed")
+        if not PYTHON_BIN.exists() or not KOKORO_SYNTH_SCRIPT.exists():
+            raise RuntimeError("Kokoro runtime not available")
+
+        with tempfile.TemporaryDirectory(prefix="immersive-kokoro-") as tmp:
+            output = Path(tmp) / "speech.wav"
+            result = subprocess.run(
+                [
+                    str(PYTHON_BIN),
+                    str(KOKORO_SYNTH_SCRIPT),
+                    "--model",
+                    str(KOKORO_MODEL),
+                    "--voices",
+                    str(KOKORO_VOICES),
+                    "--voice",
+                    str(voice_id),
+                    "--speed",
+                    str(_safe_rate(rate)),
+                    "--output_file",
+                    str(output),
+                ],
+                input=text,
+                text=True,
+                capture_output=True,
+            )
+            if result.returncode != 0:
+                raise RuntimeError(result.stderr.strip() or "Kokoro synthesis failed")
+            return output.read_bytes()
+
 
 runtime = QwenTtsRuntime()
 
@@ -225,18 +295,19 @@ def normalize_engine_and_voice(payload: Dict[str, Any]) -> Tuple[str, str]:
     voice_id = str(payload.get("voiceId", "")).strip()
     engine = str(payload.get("engine", "")).strip().lower()
 
-    if voice_id.startswith("qwen:"):
-        return "qwen", voice_id.split(":", 1)[1]
-    if voice_id.startswith("piper:"):
-        return "piper", voice_id.split(":", 1)[1]
+    for prefix, eng in (("qwen:", "qwen"), ("piper:", "piper"), ("kokoro:", "kokoro")):
+        if voice_id.startswith(prefix):
+            return eng, voice_id.split(":", 1)[1]
 
-    if engine in {"qwen", "piper"}:
+    if engine in {"qwen", "piper", "kokoro"}:
         return engine, voice_id
 
     piper_ids = {item["voiceId"] for item in list_piper_voices()}
+    kokoro_ids = {item["voiceId"] for item in list_kokoro_voices()}
     if voice_id in piper_ids:
         return "piper", voice_id
-
+    if voice_id in kokoro_ids:
+        return "kokoro", voice_id
     return "qwen", voice_id
 
 
@@ -279,11 +350,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/local-tts/health":
                 self._write_json(200, runtime.health())
                 return
-
             if self.path == "/api/local-tts/voices":
-                self._write_json(200, {"voices": list_piper_voices() + list_qwen_voices()})
+                self._write_json(200, {"voices": list_piper_voices() + list_kokoro_voices() + list_qwen_voices()})
                 return
-
             self._write_json(404, {"error": "Not found"})
         except Exception as exc:  # pragma: no cover
             traceback.print_exc()
@@ -305,8 +374,11 @@ class Handler(BaseHTTPRequestHandler):
             engine, voice_id = normalize_engine_and_voice(payload)
             if engine == "piper":
                 wav = runtime.synthesize_piper(text=text, voice_id=voice_id, rate=rate)
+            elif engine == "kokoro":
+                wav = runtime.synthesize_kokoro(text=text, voice_id=voice_id, rate=rate)
             else:
                 wav = runtime.synthesize_qwen(text=text, voice_id=voice_id, rate=rate)
+
             self._write_audio(200, wav)
         except Exception as exc:  # pragma: no cover
             traceback.print_exc()

@@ -28,6 +28,13 @@ export function ElevenWaveform({
     const container = containerRef.current;
     if (!canvas || !container) return;
 
+    const resolveColor = (): string => {
+      if (!barColor.startsWith('var(')) return barColor;
+      const varName = barColor.replace('var(', '').replace(')', '').trim();
+      const resolved = getComputedStyle(document.documentElement).getPropertyValue(varName).trim();
+      return resolved || '#888';
+    };
+
     const render = (): void => {
       const rect = container.getBoundingClientRect();
       if (!rect.width || !rect.height) return;
@@ -45,6 +52,7 @@ export function ElevenWaveform({
 
       const bars = Math.max(1, Math.floor(rect.width / (barWidth + barGap)));
       const centerY = rect.height / 2;
+      const fill = resolveColor();
 
       for (let i = 0; i < bars; i += 1) {
         const idx = data.length ? Math.floor((i / bars) * data.length) : 0;
@@ -54,7 +62,7 @@ export function ElevenWaveform({
         const x = i * (barWidth + barGap);
         const y = centerY - dynamicHeight / 2;
 
-        ctx.fillStyle = barColor;
+        ctx.fillStyle = fill;
         ctx.globalAlpha = 0.2 + normalized * 0.8;
         ctx.beginPath();
         ctx.roundRect(x, y, barWidth, dynamicHeight, barRadius);
@@ -66,9 +74,17 @@ export function ElevenWaveform({
 
     const observer = new ResizeObserver(() => render());
     observer.observe(container);
+    const themeObserver = new MutationObserver(() => render());
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'class'],
+    });
     render();
 
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      themeObserver.disconnect();
+    };
   }, [data, barColor, barGap, barRadius, barWidth]);
 
   return (

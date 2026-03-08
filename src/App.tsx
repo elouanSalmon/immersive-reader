@@ -1,4 +1,4 @@
-import { ChangeEvent, MouseEvent, TouchEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { parseBook } from './lib/documentParsers';
 import { listLibraryBooks, saveBookToLibrary, type StoredBook } from './lib/libraryStore';
 import { fetchLocalVoices, synthesizeLocalAudio, type LocalVoice } from './lib/localTts';
@@ -7,7 +7,7 @@ import { loadVoices, SpeechOrchestrator, testVoice } from './lib/speech';
 import { extractChapters, extractSentences, findIndexByChar } from './lib/structure';
 import { tokenizeWithOffsets } from './lib/tokenize';
 import type { ParsedBook, ReaderPreferences, ThemeMode, Token, VoiceEngine } from './lib/types';
-import { ElevenWaveform } from './components/eleven/Waveform';
+import { ElevenAudioPlayer } from './components/eleven/AudioPlayer';
 
 const FONT_OPTIONS = [
   { label: 'Literata', value: '"Literata", serif' },
@@ -43,6 +43,12 @@ function resolveTheme(themeMode: ThemeMode): 'light' | 'dark' {
   if (themeMode === 'light' || themeMode === 'dark') return themeMode;
   if (window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark';
   return 'light';
+}
+
+function nextThemeMode(current: ThemeMode): ThemeMode {
+  if (current === 'light') return 'dark';
+  if (current === 'dark') return 'light';
+  return resolveTheme(current) === 'dark' ? 'light' : 'dark';
 }
 
 function pickChunk(text: string, startAt: number, maxChars = 1200): { text: string; end: number } {
@@ -142,6 +148,15 @@ export default function App(): JSX.Element {
     () => localVoices.find((voice) => voice.id === resolvedLocalVoiceId) ?? localVoices[0],
     [localVoices, resolvedLocalVoiceId],
   );
+
+  const playerVoiceOptions = useMemo(() => {
+    if (prefs.voiceEngine === 'local') {
+      return localVoices.map((voice) => ({ id: voice.id, label: voice.label }));
+    }
+    return voices.map((voice) => ({ id: voice.voiceURI, label: voice.name }));
+  }, [prefs.voiceEngine, localVoices, voices]);
+
+  const playerSelectedVoiceId = prefs.voiceEngine === 'local' ? resolvedLocalVoiceId : selectedVoice?.voiceURI ?? '';
 
   const syntheticWaveformData = useMemo(() => {
     const base = new Array(56).fill(0).map((_, i) => {
@@ -489,6 +504,10 @@ export default function App(): JSX.Element {
     }
   };
 
+  const toggleTheme = (): void => {
+    updatePref('themeMode', nextThemeMode(prefs.themeMode));
+  };
+
   const togglePlayPause = (): void => {
     if (!book) return;
 
@@ -529,11 +548,6 @@ export default function App(): JSX.Element {
     if (restartIfPlaying && isPlaying && !isPaused) {
       startPlayback(normalized);
     }
-  };
-
-  const onSeekCommit = (event: MouseEvent<HTMLInputElement> | TouchEvent<HTMLInputElement>): void => {
-    const value = Number((event.target as HTMLInputElement).value);
-    seekTo(value, true);
   };
 
   const updatePref = <K extends keyof ReaderPreferences>(key: K, value: ReaderPreferences[K]): void => {
@@ -608,6 +622,9 @@ export default function App(): JSX.Element {
         </button>
         <h1>{book?.title ?? 'Library'}</h1>
         <div className="top-actions">
+          <button className="top-link" onClick={toggleTheme}>
+            {resolveTheme(prefs.themeMode) === 'dark' ? 'Light' : 'Dark'}
+          </button>
           <button className="top-link" onClick={openFilePicker}>
             Import
           </button>
@@ -697,71 +714,35 @@ export default function App(): JSX.Element {
       </div>
 
       <footer className="player-dock">
-        <div className="progress-head">
-          <span>{formatClock(approxCurrentSeconds)}</span>
-          <input
-            type="range"
-            min={0}
-            max={book?.text.length ?? 0}
-            value={currentChar}
-            onChange={(event) => seekTo(Number(event.target.value), false)}
-            onMouseUp={onSeekCommit}
-            onTouchEnd={onSeekCommit}
-            disabled={!book}
-          />
-          <span>-{formatClock(Math.max(0, approxTotalSeconds - approxCurrentSeconds))}</span>
-        </div>
-
-        <div className="player-main">
-          <div className="track-meta">
-            {book?.coverUrl ? <img className="cover-image" src={book.coverUrl} alt={`Couverture ${book.title}`} /> : <div className="cover" />}
-            <div>
-              <strong>{book?.title ?? 'No book selected'}</strong>
-              <p>{book?.sourceName ?? 'Import EPUB, PDF, TXT...'}</p>
-            </div>
-          </div>
-
-          <div className="controls-center">
-            <button className="circle-btn" onClick={() => seekTo(Math.max(0, currentChar - 1500), true)}>
-              ↺15
-            </button>
-            <button className="play-btn" onClick={togglePlayPause} disabled={!book || isParsing}>
-              {!isPlaying ? '▶' : isPaused ? '▶' : '❚❚'}
-            </button>
-            <button className="circle-btn" onClick={() => seekTo(currentChar + 1500, true)}>
-              15↻
-            </button>
-            <button className="circle-btn" onClick={stopAllPlayback} disabled={!isPlaying && !isPaused}>
-              ■
-            </button>
-            <span className="speed-tag">{prefs.rate.toFixed(2)}x</span>
-          </div>
-
-          <div className="eleven-wave-slot">
-            <ElevenWaveform data={waveformData} />
-          </div>
-
-          <div className="voice-chip">
-            <span>{prefs.voiceEngine === 'local' ? 'Local AI' : 'Read by'}</span>
-            {prefs.voiceEngine === 'local' ? (
-              <select value={resolvedLocalVoiceId} onChange={(event) => updatePref('localVoiceId', event.target.value)}>
-                {localVoices.map((voice) => (
-                  <option key={voice.id} value={voice.id}>
-                    {voice.label}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <select value={selectedVoice?.voiceURI ?? ''} onChange={(event) => updatePref('voiceURI', event.target.value)}>
-                {voices.map((voice) => (
-                  <option key={voice.voiceURI} value={voice.voiceURI}>
-                    {voice.name}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-        </div>
+        <ElevenAudioPlayer
+          currentTimeLabel={formatClock(approxCurrentSeconds)}
+          remainingTimeLabel={`-${formatClock(Math.max(0, approxTotalSeconds - approxCurrentSeconds))}`}
+          currentChar={currentChar}
+          maxChar={book?.text.length ?? 0}
+          disabled={!book}
+          onSeekChange={(value) => seekTo(value, false)}
+          onSeekCommit={(value) => seekTo(value, true)}
+          coverUrl={book?.coverUrl}
+          title={book?.title ?? 'No book selected'}
+          subtitle={book?.sourceName ?? 'Import EPUB, PDF, TXT...'}
+          isPlaying={isPlaying}
+          isPaused={isPaused}
+          isParsing={isParsing}
+          speedLabel={`${prefs.rate.toFixed(2)}x`}
+          onBack15={() => seekTo(Math.max(0, currentChar - 1500), true)}
+          onTogglePlayPause={togglePlayPause}
+          onForward15={() => seekTo(currentChar + 1500, true)}
+          onStop={stopAllPlayback}
+          stopDisabled={!isPlaying && !isPaused}
+          waveformData={waveformData}
+          speakerPrefix={prefs.voiceEngine === 'local' ? 'Local AI' : 'Read by'}
+          voiceOptions={playerVoiceOptions}
+          selectedVoiceId={playerSelectedVoiceId}
+          onVoiceChange={(voiceId) => {
+            if (prefs.voiceEngine === 'local') updatePref('localVoiceId', voiceId);
+            else updatePref('voiceURI', voiceId);
+          }}
+        />
 
         {showSettings && (
           <div className="settings-panel">

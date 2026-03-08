@@ -243,7 +243,8 @@ select {
   z-index: 30;
 }
 
-.progress-head {
+.progress-head,
+.elv-scrub-bar {
   display: grid;
   grid-template-columns: 54px 1fr 54px;
   gap: 0.4rem;
@@ -252,15 +253,32 @@ select {
   color: var(--muted);
 }
 
-.progress-head input[type='range'] {
+.progress-head input[type='range'],
+.elv-scrub-bar input[type='range'] {
   width: 100%;
 }
 
-.player-main {
+.player-main,
+.elv-player-main {
   display: grid;
   grid-template-columns: minmax(200px, 1fr) minmax(260px, 1fr) minmax(150px, 0.7fr) minmax(210px, 1fr);
   align-items: center;
   gap: 0.6rem;
+}
+
+.elv-track-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.elv-center-stack {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.elv-wave-holder {
+  padding: 0 0.2rem;
 }
 
 .eleven-wave-slot {
@@ -295,6 +313,11 @@ select {
 }
 
 .track-meta p {
+  margin: 0.08rem 0 0;
+  color: var(--muted);
+}
+
+.elv-track-meta p {
   margin: 0.08rem 0 0;
   color: var(--muted);
 }
@@ -420,7 +443,8 @@ select {
     max-height: 170px;
   }
 
-  .player-main {
+  .player-main,
+  .elv-player-main {
     grid-template-columns: 1fr;
     gap: 0.45rem;
   }
