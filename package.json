@@ -1,0 +1,35 @@
+{
+  "name": "immersive-reader",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:ui": "vite",
+    "dev:tts": "./local-tts/venv/bin/python server/qwen_tts_server.py",
+    "dev:all": "bash -lc 'npm run dev:tts > /tmp/immersive-tts.log 2>&1 & TTS_PID=$!; trap \"kill $TTS_PID\" EXIT; until curl -sf http://127.0.0.1:8787/api/local-tts/health >/dev/null; do sleep 1; done; npm run dev:ui'",
+    "setup:local-tts": "./scripts/setup-local-tts.sh",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@elevenlabs/react": "^0.14.1",
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "fast-xml-parser": "^4.5.1",
+    "jszip": "^3.10.1",
+    "pdfjs-dist": "^4.10.38",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^4.17.21",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5"
+  }
+}

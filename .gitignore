@@ -1,0 +1,10 @@
+node_modules/
+dist/
+local-tts/
+*.log
+.DS_Store
+.playwright-cli/
+tsconfig.tsbuildinfo
+.env
+.env.*
+!.env.example
