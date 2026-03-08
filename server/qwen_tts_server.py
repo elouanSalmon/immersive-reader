@@ -2,11 +2,13 @@
 import io
 import json
 import os
+import subprocess
+import tempfile
 import threading
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import librosa
 import numpy as np
@@ -17,7 +19,14 @@ from qwen_tts import Qwen3TTSModel
 PORT = int(os.getenv("LOCAL_TTS_PORT", "8787"))
 MODEL_ID = os.getenv("QWEN_MODEL", "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice")
 LOCAL_MODEL_DIR = Path(os.getenv("QWEN_MODEL_PATH", "local-tts/models/qwen-customvoice"))
-DEFAULT_SPEAKER = os.getenv("QWEN_DEFAULT_SPEAKER", "Chelsie")
+DEFAULT_QWEN_SPEAKER = os.getenv("QWEN_DEFAULT_SPEAKER", "serena")
+
+PROJECT_ROOT = Path.cwd()
+MODELS_DIR = Path(os.getenv("PIPER_MODELS_DIR", str(PROJECT_ROOT / "local-tts" / "models")))
+PYTHON_BIN = Path(os.getenv("LOCAL_TTS_PYTHON", str(PROJECT_ROOT / "local-tts" / "venv" / "bin" / "python3")))
+PIPER_SYNTH_SCRIPT = Path(os.getenv("LOCAL_TTS_PIPER_SCRIPT", str(PROJECT_ROOT / "server" / "piper_synth.py")))
+
+QWEN_SPEAKERS = ["serena", "vivian", "uncle_fu", "ryan", "aiden", "ono_anna", "sohee", "eric", "dylan"]
 
 
 def _pick_device() -> str:
@@ -35,13 +44,52 @@ def _pick_dtype(device: str) -> torch.dtype:
     return torch.float16
 
 
+def _safe_rate(rate: float) -> float:
+    return float(np.clip(rate, 0.7, 1.7))
+
+
+def list_piper_voices() -> List[Dict[str, str]]:
+    if not MODELS_DIR.exists():
+        return []
+
+    voices: List[Dict[str, str]] = []
+    for model in MODELS_DIR.glob("*.onnx"):
+        if model.stat().st_size < 1024 * 1024:
+            continue
+        config = model.with_suffix(model.suffix + ".json")
+        if not config.exists():
+            continue
+        vid = model.stem
+        voices.append({
+            "id": f"piper:{vid}",
+            "voiceId": vid,
+            "engine": "piper",
+            "label": f"Piper · {vid}",
+        })
+
+    voices.sort(key=lambda item: item["voiceId"])
+    return voices
+
+
+def list_qwen_voices() -> List[Dict[str, str]]:
+    return [
+        {
+            "id": f"qwen:{speaker}",
+            "voiceId": speaker,
+            "engine": "qwen",
+            "label": f"Qwen · {speaker}",
+        }
+        for speaker in QWEN_SPEAKERS
+    ]
+
+
 class QwenTtsRuntime:
     def __init__(self) -> None:
         self.model: Qwen3TTSModel | None = None
         self.device = _pick_device()
         self.model_ref = str(LOCAL_MODEL_DIR) if LOCAL_MODEL_DIR.exists() else MODEL_ID
         self.load_error: str | None = None
-        self.voices: List[str] = []
+        self.voices: List[str] = QWEN_SPEAKERS.copy()
         self._load_lock = threading.Lock()
 
     def ensure_loaded(self) -> None:
@@ -63,16 +111,14 @@ class QwenTtsRuntime:
                 self.model = Qwen3TTSModel.from_pretrained(self.model_ref, **load_kwargs)
                 if self.device == "mps":
                     self.model.model = self.model.model.to("mps")
-                # Defensive check: some HF/accelerate load paths can leave meta tensors behind.
                 if any(param.is_meta for param in self.model.model.parameters()):
                     raise RuntimeError("Model contains meta tensors after load")
+
                 get_speakers = getattr(self.model.model, "get_supported_speakers", None)
                 if callable(get_speakers):
                     supported = get_speakers()
                     if supported:
                         self.voices = [str(item) for item in supported]
-                if not self.voices:
-                    self.voices = [DEFAULT_SPEAKER]
             except Exception as exc:  # pragma: no cover
                 self.load_error = f"Qwen model loading failed: {exc}"
                 traceback.print_exc()
@@ -81,34 +127,37 @@ class QwenTtsRuntime:
         with self._load_lock:
             self.model = None
             self.load_error = None
-            self.voices = []
+            self.voices = QWEN_SPEAKERS.copy()
 
     def health(self) -> Dict[str, Any]:
-        self.ensure_loaded()
         return {
-            "ok": self.model is not None,
-            "engine": "qwen",
-            "model": self.model_ref,
-            "device": self.device,
-            "error": self.load_error,
-            "voices": [{"id": voice, "label": voice} for voice in self.voices],
+            "ok": True,
+            "engines": {
+                "qwen": {
+                    "model": self.model_ref,
+                    "device": self.device,
+                    "loaded": self.model is not None,
+                    "error": self.load_error,
+                },
+                "piper": {
+                    "modelsDir": str(MODELS_DIR),
+                    "voices": list_piper_voices(),
+                },
+            },
+            "voices": list_piper_voices() + list_qwen_voices(),
         }
 
-    def list_voices(self) -> List[Dict[str, str]]:
-        self.ensure_loaded()
-        return [{"id": voice, "label": voice} for voice in self.voices]
-
-    def synthesize(self, text: str, voice_id: str, rate: float) -> bytes:
+    def synthesize_qwen(self, text: str, voice_id: str, rate: float) -> bytes:
         last_error: Exception | None = None
         for _attempt in range(2):
             self.ensure_loaded()
             if self.model is None:
                 raise RuntimeError(self.load_error or "Qwen model is not available")
 
-            speaker = voice_id or (self.voices[0] if self.voices else DEFAULT_SPEAKER)
+            speaker = voice_id or (self.voices[0] if self.voices else DEFAULT_QWEN_SPEAKER)
             if self.voices:
-                voices_by_lower = {voice.lower(): voice for voice in self.voices}
-                speaker = voices_by_lower.get(speaker.lower(), self.voices[0])
+                by_lower = {voice.lower(): voice for voice in self.voices}
+                speaker = by_lower.get(speaker.lower(), self.voices[0])
 
             try:
                 wavs, sr = self.model.generate_custom_voice(
@@ -123,13 +172,12 @@ class QwenTtsRuntime:
                 is_meta_error = ("device meta" in message) or ("meta tensor" in message)
                 if not is_meta_error:
                     raise
-                # Reload once and retry generation.
                 self._reset_model()
         else:
             raise RuntimeError(str(last_error) if last_error else "Qwen synthesis failed")
 
         wav = np.asarray(wavs[0], dtype=np.float32)
-        safe_rate = float(np.clip(rate, 0.7, 1.7))
+        safe_rate = _safe_rate(rate)
         if abs(safe_rate - 1.0) > 1e-3:
             wav = librosa.effects.time_stretch(wav, rate=safe_rate).astype(np.float32)
 
@@ -137,8 +185,59 @@ class QwenTtsRuntime:
         sf.write(out, wav, sr, format="WAV", subtype="PCM_16")
         return out.getvalue()
 
+    def synthesize_piper(self, text: str, voice_id: str, rate: float) -> bytes:
+        model = MODELS_DIR / f"{voice_id}.onnx"
+        config = MODELS_DIR / f"{voice_id}.onnx.json"
+        if not model.exists() or not config.exists():
+            raise RuntimeError(f"Piper voice not found: {voice_id}")
+        if not PYTHON_BIN.exists():
+            raise RuntimeError(f"Python runtime not found: {PYTHON_BIN}")
+        if not PIPER_SYNTH_SCRIPT.exists():
+            raise RuntimeError(f"Piper synth script not found: {PIPER_SYNTH_SCRIPT}")
+
+        with tempfile.TemporaryDirectory(prefix="immersive-piper-") as tmp:
+            output = Path(tmp) / "speech.wav"
+            length_scale = 1.0 / _safe_rate(rate)
+            result = subprocess.run(
+                [
+                    str(PYTHON_BIN),
+                    str(PIPER_SYNTH_SCRIPT),
+                    "--model",
+                    str(model),
+                    "--output_file",
+                    str(output),
+                    "--length_scale",
+                    str(length_scale),
+                ],
+                input=text,
+                text=True,
+                capture_output=True,
+            )
+            if result.returncode != 0:
+                raise RuntimeError(result.stderr.strip() or "Piper synthesis failed")
+            return output.read_bytes()
+
 
 runtime = QwenTtsRuntime()
+
+
+def normalize_engine_and_voice(payload: Dict[str, Any]) -> Tuple[str, str]:
+    voice_id = str(payload.get("voiceId", "")).strip()
+    engine = str(payload.get("engine", "")).strip().lower()
+
+    if voice_id.startswith("qwen:"):
+        return "qwen", voice_id.split(":", 1)[1]
+    if voice_id.startswith("piper:"):
+        return "piper", voice_id.split(":", 1)[1]
+
+    if engine in {"qwen", "piper"}:
+        return engine, voice_id
+
+    piper_ids = {item["voiceId"] for item in list_piper_voices()}
+    if voice_id in piper_ids:
+        return "piper", voice_id
+
+    return "qwen", voice_id
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -182,13 +281,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             if self.path == "/api/local-tts/voices":
-                self._write_json(200, {"voices": runtime.list_voices()})
+                self._write_json(200, {"voices": list_piper_voices() + list_qwen_voices()})
                 return
 
             self._write_json(404, {"error": "Not found"})
         except Exception as exc:  # pragma: no cover
             traceback.print_exc()
-            self._write_json(500, {"error": f"Qwen voices failed: {exc}"})
+            self._write_json(500, {"error": f"Local TTS voices failed: {exc}"})
 
     def do_POST(self) -> None:  # noqa: N802
         if self.path != "/api/local-tts/synthesize":
@@ -198,20 +297,23 @@ class Handler(BaseHTTPRequestHandler):
         try:
             payload = self._read_json()
             text = str(payload.get("text", "")).strip()
-            voice_id = str(payload.get("voiceId", "")).strip()
             rate = float(payload.get("rate", 1.0))
             if not text:
                 self._write_json(400, {"error": "Text is required."})
                 return
 
-            wav = runtime.synthesize(text=text, voice_id=voice_id, rate=rate)
+            engine, voice_id = normalize_engine_and_voice(payload)
+            if engine == "piper":
+                wav = runtime.synthesize_piper(text=text, voice_id=voice_id, rate=rate)
+            else:
+                wav = runtime.synthesize_qwen(text=text, voice_id=voice_id, rate=rate)
             self._write_audio(200, wav)
         except Exception as exc:  # pragma: no cover
             traceback.print_exc()
-            self._write_json(500, {"error": f"Qwen synthesis failed: {exc}"})
+            self._write_json(500, {"error": f"Local TTS synthesis failed: {exc}"})
 
 
 if __name__ == "__main__":
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    print(f"Qwen Local TTS API running on http://127.0.0.1:{PORT}")
+    print(f"Local TTS API running on http://127.0.0.1:{PORT}")
     server.serve_forever()

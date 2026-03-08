@@ -1,0 +1,123 @@
+import { ElevenWaveform } from './Waveform';
+
+type VoiceOption = {
+  id: string;
+  label: string;
+};
+
+type ElevenAudioPlayerProps = {
+  currentTimeLabel: string;
+  remainingTimeLabel: string;
+  currentChar: number;
+  maxChar: number;
+  disabled: boolean;
+  onSeekChange: (value: number) => void;
+  onSeekCommit: (value: number) => void;
+  coverUrl?: string | null;
+  title: string;
+  subtitle: string;
+  isPlaying: boolean;
+  isPaused: boolean;
+  isParsing: boolean;
+  speedLabel: string;
+  onBack15: () => void;
+  onTogglePlayPause: () => void;
+  onForward15: () => void;
+  onStop: () => void;
+  stopDisabled: boolean;
+  waveformData: number[];
+  speakerPrefix: string;
+  voiceOptions: VoiceOption[];
+  selectedVoiceId: string;
+  onVoiceChange: (voiceId: string) => void;
+};
+
+export function ElevenAudioPlayer(props: ElevenAudioPlayerProps): JSX.Element {
+  const {
+    currentTimeLabel,
+    remainingTimeLabel,
+    currentChar,
+    maxChar,
+    disabled,
+    onSeekChange,
+    onSeekCommit,
+    coverUrl,
+    title,
+    subtitle,
+    isPlaying,
+    isPaused,
+    isParsing,
+    speedLabel,
+    onBack15,
+    onTogglePlayPause,
+    onForward15,
+    onStop,
+    stopDisabled,
+    waveformData,
+    speakerPrefix,
+    voiceOptions,
+    selectedVoiceId,
+    onVoiceChange,
+  } = props;
+
+  return (
+    <>
+      <div className="elv-scrub-bar">
+        <span>{currentTimeLabel}</span>
+        <input
+          type="range"
+          min={0}
+          max={maxChar}
+          value={currentChar}
+          onChange={(event) => onSeekChange(Number(event.target.value))}
+          onMouseUp={(event) => onSeekCommit(Number((event.target as HTMLInputElement).value))}
+          onTouchEnd={(event) => onSeekCommit(Number((event.target as HTMLInputElement).value))}
+          disabled={disabled}
+        />
+        <span>{remainingTimeLabel}</span>
+      </div>
+
+      <div className="elv-player-main">
+        <div className="elv-track-meta">
+          {coverUrl ? <img className="cover-image" src={coverUrl} alt={`Couverture ${title}`} /> : <div className="cover" />}
+          <div>
+            <strong>{title}</strong>
+            <p>{subtitle}</p>
+          </div>
+        </div>
+
+        <div className="elv-center-stack">
+          <div className="controls-center">
+            <button className="circle-btn" onClick={onBack15}>
+              ↺15
+            </button>
+            <button className="play-btn" onClick={onTogglePlayPause} disabled={disabled || isParsing}>
+              {!isPlaying ? '▶' : isPaused ? '▶' : '❚❚'}
+            </button>
+            <button className="circle-btn" onClick={onForward15}>
+              15↻
+            </button>
+            <button className="circle-btn" onClick={onStop} disabled={stopDisabled}>
+              ■
+            </button>
+            <span className="speed-tag">{speedLabel}</span>
+          </div>
+          <div className="elv-wave-holder">
+            <ElevenWaveform data={waveformData} height={34} />
+          </div>
+        </div>
+
+        <div className="voice-chip">
+          <span>{speakerPrefix}</span>
+          <select value={selectedVoiceId} onChange={(event) => onVoiceChange(event.target.value)}>
+            {voiceOptions.map((voice) => (
+              <option key={voice.id} value={voice.id}>
+                {voice.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+    </>
+  );
+}

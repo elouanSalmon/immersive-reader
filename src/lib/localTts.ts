@@ -1,6 +1,8 @@
 export type LocalVoice = {
   id: string;
   label: string;
+  engine?: 'qwen' | 'piper';
+  voiceId?: string;
 };
 
 export async function fetchLocalVoices(): Promise<LocalVoice[]> {
@@ -13,11 +15,16 @@ export async function fetchLocalVoices(): Promise<LocalVoice[]> {
   return payload.voices ?? [];
 }
 
-export async function synthesizeLocalAudio(text: string, voiceId: string, rate: number): Promise<Blob> {
+export async function synthesizeLocalAudio(
+  text: string,
+  voiceId: string,
+  rate: number,
+  engine?: 'qwen' | 'piper',
+): Promise<Blob> {
   const response = await fetch('/api/local-tts/synthesize', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, voiceId, rate }),
+    body: JSON.stringify({ text, voiceId, rate, engine }),
   });
 
   if (!response.ok) {

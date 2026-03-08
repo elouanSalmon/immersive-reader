@@ -25,7 +25,7 @@ const THEME_OPTIONS: Array<{ label: string; value: ThemeMode }> = [
 
 const ENGINE_OPTIONS: Array<{ label: string; value: VoiceEngine }> = [
   { label: 'Browser', value: 'browser' },
-  { label: 'Local AI (Qwen)', value: 'local' },
+  { label: 'Local AI (Qwen + Piper)', value: 'local' },
 ];
 
 function clamp(value: number, min: number, max: number): number {
@@ -73,6 +73,7 @@ export default function App(): JSX.Element {
   const [activeTokenIndex, setActiveTokenIndex] = useState(0);
   const [currentChar, setCurrentChar] = useState(0);
   const [showSettings, setShowSettings] = useState(false);
+  const [liveWaveformData, setLiveWaveformData] = useState<number[]>(() => new Array(56).fill(0.06));
 
   const orchestratorRef = useRef(new SpeechOrchestrator());
   const sentenceRefs = useRef<Map<string, HTMLParagraphElement>>(new Map());
@@ -83,6 +84,10 @@ export default function App(): JSX.Element {
   const localStopRef = useRef(false);
   const localVoicesRetryRef = useRef<number>(0);
   const localVoicesRetryTimerRef = useRef<number | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
+  const visualizerFrameRef = useRef<number | null>(null);
 
   const tokens = useMemo(() => (book ? tokenizeWithOffsets(book.text) : []), [book]);
   const chapters = useMemo(() => (book ? extractChapters(book.text) : []), [book]);
@@ -133,14 +138,90 @@ export default function App(): JSX.Element {
     return match ? match.id : localVoices[0].id;
   }, [localVoices, prefs.localVoiceId]);
 
-  const waveformData = useMemo(() => {
-    const base = new Array(48).fill(0).map((_, i) => {
+  const selectedLocalVoice = useMemo(
+    () => localVoices.find((voice) => voice.id === resolvedLocalVoiceId) ?? localVoices[0],
+    [localVoices, resolvedLocalVoiceId],
+  );
+
+  const syntheticWaveformData = useMemo(() => {
+    const base = new Array(56).fill(0).map((_, i) => {
       if (!isPlaying) return 0.08;
       const t = i / 3 + currentChar / 35;
       return Math.min(1, 0.3 + Math.abs(Math.sin(t)) * 0.62);
     });
     return base;
   }, [isPlaying, currentChar]);
+
+  const waveformData = prefs.voiceEngine === 'local' ? liveWaveformData : syntheticWaveformData;
+
+  const stopVisualizer = (): void => {
+    if (visualizerFrameRef.current !== null) {
+      window.cancelAnimationFrame(visualizerFrameRef.current);
+      visualizerFrameRef.current = null;
+    }
+    if (sourceNodeRef.current) {
+      try {
+        sourceNodeRef.current.disconnect();
+      } catch {
+        // no-op
+      }
+      sourceNodeRef.current = null;
+    }
+    if (analyserRef.current) {
+      try {
+        analyserRef.current.disconnect();
+      } catch {
+        // no-op
+      }
+      analyserRef.current = null;
+    }
+    setLiveWaveformData(new Array(56).fill(0.06));
+  };
+
+  const startVisualizer = (audio: HTMLAudioElement): void => {
+    stopVisualizer();
+    const AudioCtor =
+      window.AudioContext ||
+      (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtor) return;
+
+    const ctx = audioCtxRef.current ?? new AudioCtor();
+    audioCtxRef.current = ctx;
+    if (ctx.state === 'suspended') void ctx.resume();
+
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 256;
+    analyser.smoothingTimeConstant = 0.75;
+
+    const source = ctx.createMediaElementSource(audio);
+    source.connect(analyser);
+    analyser.connect(ctx.destination);
+
+    analyserRef.current = analyser;
+    sourceNodeRef.current = source;
+
+    const freq = new Uint8Array(analyser.frequencyBinCount);
+    const bars = 56;
+
+    const loop = (): void => {
+      const node = analyserRef.current;
+      if (!node) return;
+      node.getByteFrequencyData(freq);
+      const bucket = Math.max(1, Math.floor(freq.length / bars));
+      const next = new Array(bars).fill(0).map((_, i) => {
+        const start = i * bucket;
+        const end = Math.min(freq.length, start + bucket);
+        let sum = 0;
+        for (let j = start; j < end; j += 1) sum += freq[j];
+        const avg = sum / Math.max(1, end - start);
+        return Math.min(1, Math.max(0.05, avg / 255));
+      });
+      setLiveWaveformData(next);
+      visualizerFrameRef.current = window.requestAnimationFrame(loop);
+    };
+
+    visualizerFrameRef.current = window.requestAnimationFrame(loop);
+  };
 
   const cleanupLocalAudio = (): void => {
     if (localTimerRef.current !== null) {
@@ -156,6 +237,7 @@ export default function App(): JSX.Element {
       URL.revokeObjectURL(localUrlRef.current);
       localUrlRef.current = null;
     }
+    stopVisualizer();
   };
 
   const loadBrowserVoices = async (): Promise<void> => {
@@ -180,13 +262,14 @@ export default function App(): JSX.Element {
         localVoicesRetryTimerRef.current = null;
       }
       if (list.length > 0) {
+        const preferredVoice = list.find((voice) => voice.engine === 'piper') ?? list[0];
         setPrefs((prev) => ({
           ...prev,
           voiceEngine: 'local',
-          localVoiceId: list.some((voice) => voice.id === prev.localVoiceId) ? prev.localVoiceId : list[0].id,
+          localVoiceId: list.some((voice) => voice.id === prev.localVoiceId) ? prev.localVoiceId : preferredVoice.id,
         }));
       } else if (prefs.voiceEngine === 'local') {
-        setErrorMessage('Aucune voix Qwen détectée pour le moment. Vérifie le serveur local TTS.');
+        setErrorMessage('Aucune voix locale détectée. Vérifie le serveur local TTS.');
       }
     } catch (error) {
       if (localVoicesRetryRef.current < 8) {
@@ -196,7 +279,7 @@ export default function App(): JSX.Element {
           void loadLocalVoiceList();
         }, delay);
       }
-      setErrorMessage(`${error instanceof Error ? error.message : 'Local TTS indisponible'} (Qwen local indisponible).`);
+      setErrorMessage(`${error instanceof Error ? error.message : 'Local TTS indisponible'} (moteurs locaux indisponibles).`);
     }
   };
 
@@ -231,6 +314,10 @@ export default function App(): JSX.Element {
       cleanupLocalAudio();
       if (localVoicesRetryTimerRef.current !== null) {
         window.clearTimeout(localVoicesRetryTimerRef.current);
+      }
+      if (audioCtxRef.current) {
+        void audioCtxRef.current.close();
+        audioCtxRef.current = null;
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -296,7 +383,8 @@ export default function App(): JSX.Element {
     if (!book || tokens.length === 0) return;
 
     const safeStart = clamp(startAt, 0, Math.max(0, book.text.length - 1));
-    const voiceId = resolvedLocalVoiceId || localVoices[0]?.id || 'serena';
+    const voiceId = selectedLocalVoice?.id || localVoices[0]?.id || 'qwen:serena';
+    const voiceEngine = selectedLocalVoice?.engine;
     const chunk = pickChunk(book.text, safeStart, 1200);
 
     if (!chunk.text) {
@@ -308,7 +396,7 @@ export default function App(): JSX.Element {
     try {
       setIsPlaying(true);
       setIsPaused(false);
-      const blob = await synthesizeLocalAudio(chunk.text, voiceId, prefs.rate);
+      const blob = await synthesizeLocalAudio(chunk.text, voiceId, prefs.rate, voiceEngine);
       if (localStopRef.current) return;
 
       cleanupLocalAudio();
@@ -318,6 +406,7 @@ export default function App(): JSX.Element {
       const audio = new Audio(url);
       audio.volume = prefs.volume;
       localAudioRef.current = audio;
+      startVisualizer(audio);
 
       const chunkStart = safeStart;
       const chunkEnd = chunk.end;
@@ -467,8 +556,9 @@ export default function App(): JSX.Element {
   const runVoiceTest = async (): Promise<void> => {
     if (prefs.voiceEngine === 'local') {
       try {
-        const voiceId = resolvedLocalVoiceId || localVoices[0]?.id || 'serena';
-        const blob = await synthesizeLocalAudio('Test de voix locale immersive.', voiceId, prefs.rate);
+        const voiceId = selectedLocalVoice?.id || localVoices[0]?.id || 'qwen:serena';
+        const voiceEngine = selectedLocalVoice?.engine;
+        const blob = await synthesizeLocalAudio('Test de voix locale immersive.', voiceId, prefs.rate, voiceEngine);
         const url = URL.createObjectURL(blob);
         const audio = new Audio(url);
         audio.volume = prefs.volume;
