@@ -110,6 +110,7 @@ export default function App(): JSX.Element {
   const localStopRef = useRef(false);
   const localVoicesRetryRef = useRef<number>(0);
   const localVoicesRetryTimerRef = useRef<number | null>(null);
+  const rateRef = useRef<number>(prefs.rate);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
@@ -383,6 +384,21 @@ export default function App(): JSX.Element {
     document.documentElement.setAttribute('data-theme', theme);
   }, [prefs.themeMode]);
 
+  useEffect(() => {
+    const previousRate = rateRef.current;
+    rateRef.current = prefs.rate;
+    if (Math.abs(previousRate - prefs.rate) < 1e-3) return;
+
+    if (prefs.voiceEngine === 'local') {
+      if (localAudioRef.current) localAudioRef.current.playbackRate = prefs.rate;
+      return;
+    }
+
+    if (!book || !isPlaying || isPaused) return;
+    startBrowserPlayback(currentChar);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefs.rate]);
+
   const stopAllPlayback = (): void => {
     localStopRef.current = true;
     orchestratorRef.current.stop();
@@ -428,7 +444,7 @@ export default function App(): JSX.Element {
     if (!book || tokens.length === 0) return;
 
     const safeStart = clamp(startAt, 0, Math.max(0, book.text.length - 1));
-    const voiceId = selectedLocalVoice?.id || localVoices[0]?.id || 'qwen:serena';
+    const voiceId = selectedLocalVoice?.id || localVoices[0]?.id || 'piper:fr_FR-siwis-medium';
     const voiceEngine = selectedLocalVoice?.engine;
     const chunk = pickChunk(book.text, safeStart, 1200);
 
@@ -441,7 +457,7 @@ export default function App(): JSX.Element {
     try {
       setIsPlaying(true);
       setIsPaused(false);
-      const blob = await synthesizeLocalAudio(chunk.text, voiceId, prefs.rate, voiceEngine);
+      const blob = await synthesizeLocalAudio(chunk.text, voiceId, 1, voiceEngine);
       if (localStopRef.current) return;
 
       cleanupLocalAudio();
@@ -450,6 +466,7 @@ export default function App(): JSX.Element {
 
       const audio = new Audio(url);
       audio.volume = prefs.volume;
+      audio.playbackRate = prefs.rate;
       localAudioRef.current = audio;
       startVisualizer(audio);
 
@@ -600,12 +617,13 @@ export default function App(): JSX.Element {
   const runVoiceTest = async (): Promise<void> => {
     if (prefs.voiceEngine === 'local') {
       try {
-        const voiceId = selectedLocalVoice?.id || localVoices[0]?.id || 'qwen:serena';
+        const voiceId = selectedLocalVoice?.id || localVoices[0]?.id || 'piper:fr_FR-siwis-medium';
         const voiceEngine = selectedLocalVoice?.engine;
-        const blob = await synthesizeLocalAudio('Test de voix locale immersive.', voiceId, prefs.rate, voiceEngine);
+        const blob = await synthesizeLocalAudio('Test de voix locale immersive.', voiceId, 1, voiceEngine);
         const url = URL.createObjectURL(blob);
         const audio = new Audio(url);
         audio.volume = prefs.volume;
+        audio.playbackRate = prefs.rate;
         audio.addEventListener('ended', () => URL.revokeObjectURL(url));
         await audio.play();
       } catch (error) {
@@ -763,11 +781,11 @@ export default function App(): JSX.Element {
           isPaused={isPaused}
           isParsing={isParsing}
           speedLabel={`${prefs.rate.toFixed(2)}x`}
+          onSpeedDown={() => updatePref('rate', clamp(Number((prefs.rate - 0.1).toFixed(2)), 0.7, 1.7))}
+          onSpeedUp={() => updatePref('rate', clamp(Number((prefs.rate + 0.1).toFixed(2)), 0.7, 1.7))}
           onBack15={() => seekTo(Math.max(0, currentChar - 1500), true)}
           onTogglePlayPause={togglePlayPause}
           onForward15={() => seekTo(currentChar + 1500, true)}
-          onStop={stopAllPlayback}
-          stopDisabled={!isPlaying && !isPaused}
           waveformData={waveformData}
           speakerPrefix={prefs.voiceEngine === 'local' ? 'Local AI' : 'Read by'}
           voiceOptions={playerVoiceOptions}

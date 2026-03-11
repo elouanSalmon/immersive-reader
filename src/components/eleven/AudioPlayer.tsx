@@ -23,11 +23,11 @@ type ElevenAudioPlayerProps = {
   isPaused: boolean;
   isParsing: boolean;
   speedLabel: string;
+  onSpeedDown: () => void;
+  onSpeedUp: () => void;
   onBack15: () => void;
   onTogglePlayPause: () => void;
   onForward15: () => void;
-  onStop: () => void;
-  stopDisabled: boolean;
   waveformData: number[];
   speakerPrefix: string;
   voiceOptions: VoiceOption[];
@@ -51,11 +51,11 @@ export function ElevenAudioPlayer(props: ElevenAudioPlayerProps): JSX.Element {
     isPaused,
     isParsing,
     speedLabel,
+    onSpeedDown,
+    onSpeedUp,
     onBack15,
     onTogglePlayPause,
     onForward15,
-    onStop,
-    stopDisabled,
     waveformData,
     speakerPrefix,
     voiceOptions,
@@ -119,10 +119,15 @@ export function ElevenAudioPlayer(props: ElevenAudioPlayerProps): JSX.Element {
             <button className="circle-btn" onClick={onForward15}>
               15↻
             </button>
-            <button className="circle-btn" onClick={onStop} disabled={stopDisabled}>
-              ■
-            </button>
-            <span className="speed-tag">{speedLabel}</span>
+            <div className="speed-control" aria-label="Playback speed">
+              <button className="speed-btn" onClick={onSpeedDown} type="button">
+                −
+              </button>
+              <span className="speed-tag">{speedLabel}</span>
+              <button className="speed-btn" onClick={onSpeedUp} type="button">
+                +
+              </button>
+            </div>
           </div>
         </div>
 
@@ -155,14 +160,16 @@ export function ElevenAudioPlayer(props: ElevenAudioPlayerProps): JSX.Element {
                 >
                   <span className="voice-dot" style={{ background: voice.color ?? 'var(--active-word)' }} />
                   <span className="voice-option-label">{voice.label}</span>
-                  <ElevenWaveform
-                    className="voice-option-wave"
-                    height={18}
-                    barWidth={2}
-                    barGap={2}
-                    data={voice.id === selectedVoiceId ? waveformData : voice.waveformData ?? waveformData}
-                    barColor="var(--text)"
-                  />
+                  {voice.id === selectedVoiceId && (
+                    <ElevenWaveform
+                      className="voice-option-wave"
+                      height={18}
+                      barWidth={2}
+                      barGap={2}
+                      data={waveformData}
+                      barColor="var(--text)"
+                    />
+                  )}
                 </button>
               ))}
             </div>

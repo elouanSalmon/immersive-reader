@@ -100,6 +100,7 @@ export class SpeechOrchestrator {
   }
 
   private updateWord(tokens: Token[], charIndex: number, callbacks: SpeechCallbacks): void {
+    if (charIndex < this.currentChar) return;
     const tokenIndex = findTokenIndexByChar(tokens, charIndex);
     if (tokenIndex === this.lastReportedToken) return;
     this.lastReportedToken = tokenIndex;
@@ -113,12 +114,12 @@ export class SpeechOrchestrator {
     let fallbackWordIndex = findTokenIndexByChar(tokens, this.currentChar);
     this.timer = window.setInterval(() => {
       if (speechSynthesis.paused) return;
-      if (Date.now() - this.lastBoundaryAt < 900) return;
+      if (Date.now() - this.lastBoundaryAt < 1300) return;
       fallbackWordIndex = Math.min(tokens.length - 1, fallbackWordIndex + 1);
       const token = tokens[fallbackWordIndex];
       if (!token) return;
       this.updateWord(tokens, token.start, callbacks);
-    }, Math.max(90, Math.floor(300 / rate)));
+    }, Math.max(140, Math.floor(430 / rate)));
   }
 
   private speakNextChunk(
